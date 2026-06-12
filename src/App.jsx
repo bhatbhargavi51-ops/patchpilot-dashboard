@@ -3,7 +3,7 @@ import {
   LayoutDashboard, 
   ShieldCheck, 
   Server, 
-  Activity, 
+  Activity as ActivityIcon, 
   Settings, 
   Search, 
   Bell, 
@@ -31,6 +31,7 @@ import SupportModal from './SupportModal';
 import Toast from './Toast';
 import SecurityFeedModal from './SecurityFeedModal';
 import PatchIntelligence from './PatchIntelligence';
+import Activity from './Activity';
 
 const monthlyData = [
   { name: 'Jan', patches: 45, critical: 8 },
@@ -70,9 +71,9 @@ const data = [
   { name: 'Sun', patches: 8, critical: 1 },
 ];
 
-const activityData = [
+const initialActivityData = [
   { id: 1, user: 'Alex Rivera', action: 'Deployed Patch KB5034765', target: 'Fleet-Zone-A', status: 'Success', time: '10m ago', icon: ShieldCheck, color: 'text-emerald-400' },
-  { id: 2, user: 'System', action: 'Automated Scan Completed', target: '4,520 nodes', status: 'Completed', time: '1h ago', icon: Activity, color: 'text-blue-400' },
+  { id: 2, user: 'System', action: 'Automated Scan Completed', target: '4,520 nodes', status: 'Completed', time: '1h ago', icon: ActivityIcon, color: 'text-blue-400' },
   { id: 3, user: 'Sarah Chen', action: 'Added New Deployment Group', target: 'Edge-Fleet-West', status: 'Success', time: '3h ago', icon: Server, color: 'text-purple-400' },
   { id: 4, user: 'System', action: 'Security Vulnerability Detected', target: 'SRV-DB-04', status: 'Critical', time: '5h ago', icon: AlertTriangle, color: 'text-rose-400' },
   { id: 5, user: 'Alex Rivera', action: 'Modified Policy: Auto-Approval', target: 'Global Policy', status: 'Updated', time: 'Yesterday', icon: Settings, color: 'text-amber-400' },
@@ -104,6 +105,7 @@ function App() {
   const [showSupport, setShowSupport] = useState(false);
   const [showFeed, setShowFeed] = useState(false);
   const [toast, setToast] = useState(null);
+  const [activityData, setActivityData] = useState(initialActivityData);
   const [chartPeriod, setChartPeriod] = useState('weekly');
   const [patchFilter, setPatchFilter] = useState('');
   const [scanning, setScanning] = useState(false);
@@ -122,6 +124,14 @@ function App() {
       activityData.map(a => `"${a.action}",${a.user},"${a.target}",${a.status},${a.time}`)
     );
     showToast('Audit log downloaded', 'info');
+  };
+
+  const addActivity = (entry) => {
+    setActivityData(prev => {
+      const maxId = prev && prev.length ? Math.max(...prev.map(a => a.id || 0)) : 0;
+      const id = maxId + 1;
+      return [{ id, ...entry }, ...prev];
+    });
   };
 
   const filteredPatches = patchData.filter(p =>
@@ -153,7 +163,7 @@ function App() {
   }
 
   const stats = [
-    { title: 'System Health', value: '98.2%', change: '+0.4%', icon: Activity, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+    { title: 'System Health', value: '98.2%', change: '+0.4%', icon: ActivityIcon, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
     { title: 'Active Patches', value: '1,284', change: '+12', icon: ShieldCheck, color: 'text-blue-400', bg: 'bg-blue-500/10' },
     { title: 'Open Vulns', value: '42', change: '-5', icon: ShieldAlert, color: 'text-amber-400', bg: 'bg-amber-500/10' },
     { title: 'Managed Nodes', value: '4,520', change: '+8', icon: Server, color: 'text-purple-400', bg: 'bg-purple-500/10' },
@@ -175,7 +185,7 @@ function App() {
             { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
             { id: 'intelligence', label: 'Patch Intelligence', icon: ShieldCheck },
             { id: 'inventory', label: 'Asset Inventory', icon: Server },
-            { id: 'activity', label: 'Activity', icon: Activity },
+            { id: 'activity', label: 'Activity', icon: ActivityIcon },
             { id: 'settings', label: 'Settings', icon: Settings },
           ].map((item) => (
             <button
@@ -484,7 +494,7 @@ function App() {
           )}
 
           {activeTab === 'intelligence' && (
-            <PatchIntelligence role={userRole} onShowToast={showToast} />
+            <PatchIntelligence role={userRole} onShowToast={showToast} onAddActivity={addActivity} />
           )}
 
           {activeTab === 'inventory' && (
@@ -552,27 +562,7 @@ function App() {
                   <button onClick={downloadAuditCSV} className="px-6 py-3 bg-slate-900 border border-slate-800/50 rounded-xl text-sm font-bold hover:bg-slate-800 transition-all hover:scale-105 active:scale-95 shadow-xl">Download Audit CSV</button>
                 )}
               </div>
-              <div className="space-y-4">
-                {activityData.map((activity) => (
-                  <div key={activity.id} className="glass-card flex items-center justify-between p-6 rounded-3xl group">
-                    <div className="flex items-center gap-6">
-                      <div className={`p-4 rounded-2xl bg-slate-950/50 ${activity.color} group-hover:rotate-12 transition-transform`}>
-                        <activity.icon size={24} />
-                      </div>
-                      <div>
-                        <p className="font-bold text-white text-lg leading-tight group-hover:text-indigo-400 transition-colors">{activity.action}</p>
-                        <p className="text-xs font-medium text-slate-500 mt-1 uppercase tracking-wider">{activity.user} • {activity.target}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-8">
-                      <p className="text-sm font-bold text-slate-400">{activity.time}</p>
-                      <span className="px-4 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-[10px] font-black uppercase tracking-widest text-slate-500">
-                        {activity.status}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <Activity activityData={activityData} />
             </div>
           )}
 

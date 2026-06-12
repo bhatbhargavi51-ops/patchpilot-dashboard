@@ -11,12 +11,23 @@ app.use(express.json());
 
 const EXCEL_PATH =
 "C:/Users/Spoorthi R/OneDrive/Documents/updates_data.xlsx";
+const PKG_JSON_PATH =
+"C:/Users/Spoorthi R/OneDrive/Documents/pkg_json.json";
 
 // In-memory persistence for approvals and schedules (demo only)
 const statuses = {};
 const schedules = {};
 let currentPatch = null;
 let currentPatchDone = false;
+let lastPkgJsonMtime = 0;
+
+function normalizeKey(value) {
+    if (value == null) return '';
+    return String(value)
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+}
 
 function getSeverity(risk) {
     const r = (risk || "").toLowerCase();
@@ -26,8 +37,112 @@ function getSeverity(risk) {
     return "Low";
 }
 
+function normalizePackageKey(item) {
+    if (!item || typeof item !== 'object') return null;
+    return item.package || item.packageName || item.Package || item.PackageNo || item.pkg || item.packageName;
+}
+
+function parseDoneField(value) {
+    return value === 1 || value === '1' || value === true || value === 'true';
+}
+
+function updateStatusesFromPkgJsonEntry(entry) {
+    const pkg = normalizePackageKey(entry);
+    if (!pkg) return;
+    const done = parseDoneField(entry.done);
+    const key = normalizeKey(pkg);
+
+    if (done) {
+        statuses[key] = {
+            status: 'Completed',
+            action: 'Completed',
+            by: entry.by || 'uipath',
+            at: new Date().toISOString(),
+        };
+        if (currentPatch === pkg) {
+            currentPatchDone = true;
+        }
+    }
+}
+
+function reloadPkgJson() {
+    try {
+        if (!fs.existsSync(PKG_JSON_PATH)) return;
+        const stat = fs.statSync(PKG_JSON_PATH);
+        if (stat.mtimeMs === lastPkgJsonMtime) return;
+        lastPkgJsonMtime = stat.mtimeMs;
+
+        const raw = fs.readFileSync(PKG_JSON_PATH, 'utf8');
+        const json = JSON.parse(raw);
+        const entries = Array.isArray(json) ? json : [json];
+
+        entries.forEach(updateStatusesFromPkgJsonEntry);
+        console.log('Reloaded pkg_json.json, statuses updated for', entries.map(normalizePackageKey).filter(Boolean));
+    } catch (err) {
+        console.error('Failed to reload pkg_json.json:', err.message);
+    }
+}
+
+function loadPatchData() {
+    const workbook = XLSX.readFile(EXCEL_PATH);
+    const sheetName = workbook.SheetNames.find(name => {
+        const sheet = workbook.Sheets[name];
+        return XLSX.utils.sheet_to_json(sheet).length > 0;
+    }) || workbook.SheetNames[0];
+
+    const sheet = workbook.Sheets[sheetName];
+    const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' })
+        .filter(row => Object.values(row).some(value => String(value).trim() !== ''));
+
+    return rows.map(row => {
+        const pkg = row.packageName || row.PackageNo || "N/A";
+        const normalizedPkg = normalizeKey(pkg);
+        return {
+            package: pkg,
+            category: row.category && String(row.category).trim().toLowerCase() === 'unknown'
+                ? 'System'
+                : row.category || 'System',
+            risk: row.risk || 'SAFE',
+            cve: row.cveId || 'N/A',
+            epss: row.epss || row['epss score'] || '0',
+            description: row.Description || 'Security package update',
+            affectedDependencies: row.affectedDependencies || row.AffectedDependencies || 'None',
+            priority:
+                row.Priority != null ? Number(row.Priority) : (row.priority != null ? Number(row.priority) : (row.PriorityLevel != null ? Number(row.PriorityLevel) : undefined)),
+            status: statuses[normalizedPkg]?.status || 'Pending',
+            action: statuses[normalizedPkg]?.action || 'Approval Needed',
+        };
+    });
+}
+
+function getScheduledQueue() {
+    reloadPkgJson();
+    const data = loadPatchData();
+    const safe = data.filter(p => String(p.risk || '').toLowerCase() === 'safe');
+    const highApproved = data.filter(p => String(p.risk || '').toLowerCase() === 'high' && p.status === 'Approved');
+
+    const sortByPriority = (a, b) => {
+        const pa = a.priority != null ? a.priority : Number.MAX_SAFE_INTEGER;
+        const pb = b.priority != null ? b.priority : Number.MAX_SAFE_INTEGER;
+        if (pa !== pb) return pa - pb;
+        return String(a.package).localeCompare(String(b.package));
+    };
+
+    return [...safe.sort(sortByPriority), ...highApproved.sort(sortByPriority)];
+}
+
+function getNextQueuePatch(currentPackage) {
+    const queue = getScheduledQueue();
+    if (!queue.length) return null;
+    if (!currentPackage) return queue[0];
+    const index = queue.findIndex(p => p.package === currentPackage);
+    if (index === -1 || index === queue.length - 1) return null;
+    return queue[index + 1];
+}
+
 app.get("/api/patches", (req, res) => {
     try {
+        reloadPkgJson();
 
         const workbook = XLSX.readFile(EXCEL_PATH);
 
@@ -90,9 +205,10 @@ app.get("/api/patches", (req, res) => {
 
         // apply in-memory overrides (status/schedule)
         data.forEach(item => {
-            if (statuses[item.package]) {
-                item.status = statuses[item.package].status;
-                item.action = statuses[item.package].action || item.action;
+            const normalizedPkg = normalizeKey(item.package);
+            if (statuses[normalizedPkg]) {
+                item.status = statuses[normalizedPkg].status;
+                item.action = statuses[normalizedPkg].action || item.action;
             }
             if (schedules[item.package]) {
                 item.scheduled = schedules[item.package];
@@ -112,37 +228,57 @@ app.get("/api/patches", (req, res) => {
     }
 });
 
+reloadPkgJson();
+fs.watchFile(PKG_JSON_PATH, { interval: 1000 }, () => {
+    reloadPkgJson();
+});
+
 app.listen(5000, () => {
     console.log("Server running on port 5000");
 });
 
-app.post('/api/next-patchupdate', (req, res) => {
-    const pkg = req.body?.packageName;
-    if (!pkg) {
-        return res.status(400).json({ error: 'packageName is required' });
-    }
-    currentPatch = pkg;
-    currentPatchDone = false;
-    res.json({ ok: true, packageName: pkg, done: 0 });
-});
+
 
 app.get('/api/next-patchupdate', (req, res) => {
-    res.json({ ok: true, packageName: currentPatch, done: currentPatchDone ? 1 : 0 });
-});
+    let nextPatch;
 
-app.post('/api/next-patchupdate/complete', (req, res) => {
-    const pkg = req.body?.packageName;
-    if (pkg && currentPatch === pkg) {
-        currentPatchDone = true;
+    if (!currentPatch) {
+        nextPatch = getNextQueuePatch(null);
+    } else if (currentPatchDone) {
+        nextPatch = getNextQueuePatch(currentPatch);
+    } else {
+        nextPatch = { package: currentPatch };
     }
-    res.json({ ok: true, packageName: currentPatch, done: currentPatchDone ? 1 : 0 });
+
+    if (nextPatch) {
+        currentPatch = nextPatch.package;
+        currentPatchDone = false;
+    }
+
+    res.json({ ok: true, packageName: currentPatch });
 });
 
-// Approve a package
-app.post('/api/patches/:pkg/approve', (req, res) => {
+
+
+app.post('/api/patches/:pkg/complete', (req, res) => {
     const pkg = decodeURIComponent(req.params.pkg);
-    statuses[pkg] = { status: 'Approved', action: 'Approved', by: req.body?.by || 'unknown', at: new Date().toISOString() };
-    res.json({ ok: true, package: pkg, status: 'Approved' });
+    const rawDone = req.body?.done;
+    const done = rawDone === 1 || rawDone === '1' || rawDone === true ? 1 : 0;
+
+    if (done === 1) {
+        statuses[pkg] = { status: 'Completed', action: 'Completed', by: req.body?.by || 'system', at: new Date().toISOString() };
+        if (currentPatch === pkg) {
+            currentPatchDone = true;
+        }
+    }
+
+    const isDone = (pkg && statuses[pkg]?.status === 'Completed') ? 1 : 0;
+    res.json({ ok: true, packageName: pkg, done: isDone });
+});
+
+// Approve endpoint is deprecated. Approval state now comes from pkg_json.json updates by UiPath.
+app.post('/api/patches/:pkg/approve', (req, res) => {
+    res.status(410).json({ ok: false, error: 'Deprecated: approvals are now driven by pkg_json.json' });
 });
 
 // Reject a package
